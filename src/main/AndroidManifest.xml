@@ -1,0 +1,6 @@
+HSM-VIDEO/
+└── app/
+    ├── build.gradle.kts
+    └── src/
+        └── main/
+            └── AndroidManifest.xml
