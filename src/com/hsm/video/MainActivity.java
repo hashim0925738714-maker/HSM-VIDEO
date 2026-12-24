@@ -7,11 +7,17 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
+import android.graphics.Canvas;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -26,6 +32,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -77,6 +84,17 @@ public class MainActivity extends Activity {
     private static final String[] POSITION_NAMES = {"أعلى", "وسط", "أسفل"};
     private static final String[] TEXT_COLOR_NAMES = {"أبيض", "أصفر", "أخضر", "أحمر"};
     private static final String[] TEXT_STYLE_NAMES = {"عادي", "خلفية ملونة", "حدود"};
+    // أنماط خط من خطوط نظام الجهاز (بدون تنزيل): الشكل الفعلي للعربي
+    // حسب خطوط الجهاز، والمزخرف ممكن يرجع للافتراضي في أجهزة كثيرة.
+    private static final String[] TEXT_FONT_NAMES = {"عادي", "عريض", "نسخي", "مزخرف"};
+    private static final String[] BACKGROUND_NAMES = {
+            "أسود", "ضبابي", "أخضر", "أزرق", "ذهبي",
+            "بنفسجي", "غروب", "فيروزي"};
+    private static final String[] TRANSITION_NAMES = {
+            "بدون", "تلاشي", "انزلاق", "تكبير"};
+    private static final String[] SOUND_EFFECT_NAMES = {
+            "بدون", "تنبيه", "نجاح", "انتقال",
+            "تصفيق", "صافرة", "طبول"};
     private static final String[] ASPECT_NAMES = {"أصلي", "9:16", "1:1", "16:9"};
     private static final String[] QUALITY_NAMES = {"720p", "1080p"};
     private static final String[] MOTION_NAMES = {"بدون", "تكبير", "تصغير", "اهتزاز"};
@@ -232,8 +250,8 @@ public class MainActivity extends Activity {
     private static final int BG = 0xFF0E0E12;
     private static final int PANEL = 0xFF16161C;
     private static final int CARD = 0xFF1F1F27;
-    private static final int ACCENT = 0xFF00C2CB;
-    private static final int MUTED = 0xFF9A9AA5;
+    private static final int ACCENT = 0xFF00D9A6;
+    private static final int MUTED = 0xFFB8B8C2;
 
     private final List<Uri> clips = new ArrayList<Uri>();
     private final List<String> clipNames = new ArrayList<String>();
@@ -259,7 +277,11 @@ public class MainActivity extends Activity {
     private String stickerName = null;
     private int stickerPosition = 0;
     private float stickerSize = 0.35f;
-    private boolean fadeTransition = true;
+    // 0 بدون، 1 تلاشي، 2 انزلاق، 3 تكبير
+    private int transitionMode = 1;
+    // مؤثر صوتي مولّد داخل التطبيق: 0 بدون، 1 تنبيه، 2 نجاح، 3 انتقال
+    private int soundEffect = 0;
+    private float soundEffectVolume = 0.8f;
     // مرحلة 3: أبعاد، جودة، حركة، إيموجي، نمط نص، مستويات صوت
     private int aspectRatio = 0;
     private int quality = 1080;
@@ -281,6 +303,25 @@ public class MainActivity extends Activity {
     private boolean voiceWithMusic = true;
     private volatile CountDownLatch voiceLatch = null;
     private volatile boolean voiceGenOk = false;
+    // مرحلة 4: أماكن حرة بالسحب (مركز العنصر كنسبة 0..1 من الإطار)،
+    // خط النص، خلفية الأشرطة، قوالب المستخدم الخاصة
+    private float textFreeX = 0.5f;
+    private float textFreeY = 0.88f;
+    private float stickerFreeX = 0.5f;
+    private float stickerFreeY = 0.16f;
+    private float emojiFreeX = 0.5f;
+    private float emojiFreeY = 0.16f;
+    // تدوير العناصر بلف إصبعين (درجات، موجب = مع عقارب الساعة)
+    private float textRotation = 0f;
+    private float stickerRotation = 0f;
+    private float emojiRotation = 0f;
+    private int textFont = 1;
+    private int backgroundMode = 0;
+    private String appliedMyTemplate = null;
+    private LinearLayout myTemplatesBox;
+    private EditText myTemplateNameInput;
+    private ImageView blurBgView;
+    private View gradientBgView;
     private int appliedTemplate = -1;
     private int appliedAyah = -1;
     private boolean ayahShowReference = true;
@@ -308,7 +349,8 @@ public class MainActivity extends Activity {
     private TextView musicLabel;
     private TextView mergeInfo;
     private TextView stickerLabel;
-    private CheckBox transitionCheck;
+    private final List<Button> transitionChips = new ArrayList<Button>();
+    private final List<Button> soundEffectChips = new ArrayList<Button>();
     private SeekBar brightnessBar;
     private SeekBar contrastBar;
     private SeekBar saturationBar;
@@ -324,8 +366,13 @@ public class MainActivity extends Activity {
     private final List<Button> templateCards = new ArrayList<Button>();
     private final List<Button> ayahCards = new ArrayList<Button>();
     private final List<Button> voiceLangChips = new ArrayList<Button>();
+    private final List<Button> textFontChips = new ArrayList<Button>();
+    private final List<Button> backgroundChips = new ArrayList<Button>();
+    private final List<Button> qualityChips = new ArrayList<Button>();
+    private SeekBar stickerSizeBar;
     private SeekBar textSizeBar;
     private SeekBar emojiSizeBar;
+    private SeekBar soundEffectVolumeBar;
 
     private EditText startInput;
     private EditText endInput;
@@ -338,7 +385,9 @@ public class MainActivity extends Activity {
     private CheckBox voiceWithMusicCheck;
 
     private final List<LinearLayout> panels = new ArrayList<LinearLayout>();
-    private final List<Button> toolButtons = new ArrayList<Button>();
+    private final List<LinearLayout> toolButtons = new ArrayList<LinearLayout>();
+    private final List<IconView> toolIcons = new ArrayList<IconView>();
+    private final List<TextView> toolLabels = new ArrayList<TextView>();
     private final List<Button> speedChips = new ArrayList<Button>();
     private final float[] speedValues = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f};
 
@@ -389,9 +438,9 @@ public class MainActivity extends Activity {
 
         status = new TextView(this);
         status.setTextColor(0xFF8FE3A8);
-        status.setTextSize(13);
-        status.setPadding(dp(14), dp(6), dp(14), dp(6));
-        status.setText("اختار فيديو عشان تبدأ 🎬");
+        status.setTextSize(12);
+        status.setPadding(dp(14), dp(4), dp(14), dp(4));
+        status.setText("اختار فيديو عشان تبدأ");
         root.addView(status);
 
         root.addView(buildToolbar());
@@ -419,18 +468,18 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        bar.setPadding(dp(14), dp(8), dp(14), dp(8));
         bar.setBackgroundColor(BG);
 
         TextView title = new TextView(this);
         title.setText("HSM VIDEO");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
+        title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         bar.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("  محرر فيديو");
+        sub.setText("  محرر");
         sub.setTextColor(MUTED);
         sub.setTextSize(13);
         bar.addView(sub);
@@ -444,7 +493,8 @@ public class MainActivity extends Activity {
         export.setTextColor(Color.BLACK);
         export.setTypeface(Typeface.DEFAULT_BOLD);
         export.setBackground(rounded(ACCENT, 20));
-        export.setPadding(dp(22), dp(6), dp(22), dp(6));
+        export.setPadding(dp(20), dp(4), dp(20), dp(4));
+        export.setAllCaps(false);
         export.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { selectTool(TOOL_EXPORT); }
         });
@@ -455,9 +505,31 @@ public class MainActivity extends Activity {
     private View buildPreview() {
         FrameLayout frame = new FrameLayout(this);
         previewFrame = frame;
+        // عشان الإصبع الثاني في القرص يوصل لنفس العنصر حتى لو برا حدوده.
+        frame.setMotionEventSplittingEnabled(false);
         frame.setBackgroundColor(Color.BLACK);
         frame.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(340)));
+
+        // خلفية ضبابية للمعاينة: صورة مصغرة جداً من الفيديو ممدودة
+        // (التصغير الشديد + التمديد = تمويه)، ورا الفيديو نفسه.
+        blurBgView = new ImageView(this);
+        blurBgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        blurBgView.setColorFilter(0x55000000,
+                android.graphics.PorterDuff.Mode.SRC_OVER);
+        blurBgView.setVisibility(View.GONE);
+        blurBgView.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        frame.addView(blurBgView);
+
+        // خلفيات متدرجة مولّدة داخل التطبيق، بدون تنزيل صور.
+        gradientBgView = new View(this);
+        gradientBgView.setVisibility(View.GONE);
+        gradientBgView.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        frame.addView(gradientBgView);
 
         textureView = new TextureView(this);
         FrameLayout.LayoutParams vp = new FrameLayout.LayoutParams(
@@ -508,9 +580,10 @@ public class MainActivity extends Activity {
         playButton = new Button(this);
         playButton.setText("▶");
         playButton.setTextColor(Color.WHITE);
-        playButton.setTextSize(20);
+        playButton.setTextSize(17);
+        playButton.setAllCaps(false);
         playButton.setBackground(rounded(0x66000000, 28));
-        FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(dp(56), dp(56));
+        FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(dp(48), dp(48));
         pp.gravity = Gravity.BOTTOM | Gravity.START;
         pp.setMargins(dp(12), 0, 0, dp(12));
         playButton.setLayoutParams(pp);
@@ -529,6 +602,9 @@ public class MainActivity extends Activity {
             }
         });
         frame.addView(playButton);
+        makeDraggable(textOverlay, 0);
+        makeDraggable(stickerOverlay, 1);
+        makeDraggable(emojiOverlay, 2);
         return frame;
     }
 
@@ -615,14 +691,295 @@ public class MainActivity extends Activity {
             textOverlay.setShadowLayer(0, 0, 0, Color.TRANSPARENT);
         }
         textOverlay.setTextSize(18 * textSizeScale);
+        textOverlay.setTypeface(fontFor(textFont));
         FrameLayout.LayoutParams op = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
-        int vertical = textPosition == 0 ? Gravity.TOP
-                : textPosition == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
-        op.gravity = vertical | Gravity.CENTER_HORIZONTAL;
-        op.setMargins(dp(16), dp(14), dp(16), dp(42));
+        op.gravity = Gravity.TOP | Gravity.LEFT;
         textOverlay.setLayoutParams(op);
+        textOverlay.setRotation(textRotation);
+        positionOverlay(textOverlay, textFreeX, textFreeY);
+    }
+
+    /** نفس أنماط خط التصدير، من خطوط نظام الجهاز. */
+    static Typeface fontFor(int font) {
+        switch (font) {
+            case 0:
+                return Typeface.DEFAULT;
+            case 2:
+                return Typeface.create("serif", Typeface.BOLD);
+            case 3:
+                return Typeface.create("cursive", Typeface.BOLD_ITALIC);
+            case 1:
+            default:
+                return Typeface.DEFAULT_BOLD;
+        }
+    }
+
+    /** مكان افتراضي (نسبة من الإطار) لأزرار أعلى/وسط/أسفل. */
+    private static float presetY(int position, boolean isText) {
+        if (position == 0) return isText ? 0.12f : 0.16f;
+        if (position == 1) return 0.5f;
+        return isText ? 0.88f : 0.84f;
+    }
+
+    /**
+     * مستطيل المعاينة الذي تُحسب منه نسب الأماكن الحرة:
+     * مع نسبة أبعاد جاهزة الإطار كله هو إطار الإخراج، ومع «أصلي»
+     * المستطيل هو منطقة الفيديو الفعلية داخل الإطار.
+     */
+    private android.graphics.RectF previewRect() {
+        int fw = previewFrame == null ? 0 : previewFrame.getWidth();
+        int fh = previewFrame == null ? 0 : previewFrame.getHeight();
+        if (fw <= 0 || fh <= 0) return new android.graphics.RectF(0, 0, 1, 1);
+        if (aspectRatio != 0 || lastVideoW <= 0 || lastVideoH <= 0) {
+            return new android.graphics.RectF(0, 0, fw, fh);
+        }
+        float scale = Math.min(fw / (float) lastVideoW, fh / (float) lastVideoH);
+        float w = lastVideoW * scale;
+        float h = lastVideoH * scale;
+        return new android.graphics.RectF((fw - w) / 2f, (fh - h) / 2f,
+                (fw + w) / 2f, (fh + h) / 2f);
+    }
+
+    /** يحط مركز العنصر عند النسبة (fx, fy) من مستطيل المعاينة. */
+    private void positionOverlay(final View view, final float fx, final float fy) {
+        if (view == null) return;
+        view.post(new Runnable() {
+            @Override public void run() {
+                android.graphics.RectF r = previewRect();
+                float cx = r.left + fx * r.width();
+                float cy = r.top + fy * r.height();
+                FrameLayout.LayoutParams lp =
+                        (FrameLayout.LayoutParams) view.getLayoutParams();
+                if (lp == null) return;
+                lp.gravity = Gravity.TOP | Gravity.LEFT;
+                lp.leftMargin = (int) (cx - view.getWidth() / 2f);
+                lp.topMargin = (int) (cy - view.getHeight() / 2f);
+                view.setLayoutParams(lp);
+            }
+        });
+    }
+
+    private void refreshAllOverlays() {
+        refreshTextOverlay();
+        refreshStickerOverlay();
+        refreshEmojiOverlay();
+    }
+
+    /**
+     * سحب حر بإصبع واحد + تكبير/تصغير بالقرص بإصبعين:
+     * kind ‏0 نص، 1 ملصق، 2 إيموجي. المكان والحجم بيتحفظوا
+     * وبيتطبقوا في التصدير، ومنزلقات الحجم بتتزامن مع القرص.
+     */
+    private void makeDraggable(final View view, final int kind) {
+        view.setOnTouchListener(new View.OnTouchListener() {
+            private int activePointerId = MotionEvent.INVALID_POINTER_ID;
+            private float grabDx;
+            private float grabDy;
+            private boolean pinching = false;
+            private float pinchStartSpan = 1f;
+            private float pinchStartSize = 1f;
+            private float pinchStartMidX;
+            private float pinchStartMidY;
+            private float pinchStartFx;
+            private float pinchStartFy;
+            private float pinchStartAngle;
+            private float pinchStartRotation;
+
+            private float frameX(View v, MotionEvent e, int index) {
+                return v.getLeft() + e.getX(index);
+            }
+
+            private float frameY(View v, MotionEvent e, int index) {
+                return v.getTop() + e.getY(index);
+            }
+
+            private float span(View v, MotionEvent e) {
+                float dx = frameX(v, e, 0) - frameX(v, e, 1);
+                float dy = frameY(v, e, 0) - frameY(v, e, 1);
+                return (float) Math.sqrt(dx * dx + dy * dy);
+            }
+
+            private float angle(View v, MotionEvent e) {
+                float dx = frameX(v, e, 1) - frameX(v, e, 0);
+                float dy = frameY(v, e, 1) - frameY(v, e, 0);
+                return (float) Math.toDegrees(Math.atan2(dy, dx));
+            }
+
+            private void beginDrag(View v, MotionEvent e, int index) {
+                android.graphics.RectF r = previewRect();
+                float[] cur = freePos(kind);
+                activePointerId = e.getPointerId(index);
+                grabDx = frameX(v, e, index)
+                        - (r.left + cur[0] * r.width());
+                grabDy = frameY(v, e, index)
+                        - (r.top + cur[1] * r.height());
+            }
+
+            private void finishGesture(boolean announce) {
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
+                pinching = false;
+                if (view.getParent() != null) {
+                    view.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                if (announce) {
+                    setStatus("اتظبط العنصر: مكانه وحجمه ودورانه حيطلعوا كدا في التصدير");
+                    refreshSummary();
+                }
+            }
+
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (previewFrame == null) return false;
+                android.graphics.RectF r = previewRect();
+                int action = e.getActionMasked();
+                int actionIndex = e.getActionIndex();
+
+                if (action == MotionEvent.ACTION_DOWN) {
+                    if (v.getParent() != null) {
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    pinching = false;
+                    beginDrag(v, e, 0);
+                    return true;
+                }
+
+                if (action == MotionEvent.ACTION_POINTER_DOWN
+                        && e.getPointerCount() >= 2) {
+                    pinching = true;
+                    pinchStartSpan = Math.max(1f, span(v, e));
+                    pinchStartSize = overlaySize(kind);
+                    pinchStartMidX = (frameX(v, e, 0) + frameX(v, e, 1)) / 2f;
+                    pinchStartMidY = (frameY(v, e, 0) + frameY(v, e, 1)) / 2f;
+                    float[] cur = freePos(kind);
+                    pinchStartFx = cur[0];
+                    pinchStartFy = cur[1];
+                    pinchStartAngle = angle(v, e);
+                    pinchStartRotation = overlayRotation(kind);
+                    return true;
+                }
+
+                if (action == MotionEvent.ACTION_MOVE) {
+                    if (pinching && e.getPointerCount() >= 2) {
+                        float ratio = span(v, e) / pinchStartSpan;
+                        setOverlaySize(kind, pinchStartSize * ratio);
+                        float delta = angle(v, e) - pinchStartAngle;
+                        while (delta > 180f) delta -= 360f;
+                        while (delta < -180f) delta += 360f;
+                        setOverlayRotation(kind,
+                                pinchStartRotation + delta);
+                        float midX = (frameX(v, e, 0) + frameX(v, e, 1)) / 2f;
+                        float midY = (frameY(v, e, 0) + frameY(v, e, 1)) / 2f;
+                        float fx = pinchStartFx
+                                + (midX - pinchStartMidX) / r.width();
+                        float fy = pinchStartFy
+                                + (midY - pinchStartMidY) / r.height();
+                        fx = Math.max(0.03f, Math.min(0.97f, fx));
+                        fy = Math.max(0.03f, Math.min(0.97f, fy));
+                        setFreePos(kind, fx, fy);
+                        refreshOverlay(kind);
+                        return true;
+                    }
+                    int index = e.findPointerIndex(activePointerId);
+                    if (index < 0) index = 0;
+                    float fx = (frameX(v, e, index) - grabDx - r.left)
+                            / r.width();
+                    float fy = (frameY(v, e, index) - grabDy - r.top)
+                            / r.height();
+                    fx = Math.max(0.03f, Math.min(0.97f, fx));
+                    fy = Math.max(0.03f, Math.min(0.97f, fy));
+                    setFreePos(kind, fx, fy);
+                    positionOverlay(v, fx, fy);
+                    return true;
+                }
+
+                if (action == MotionEvent.ACTION_POINTER_UP) {
+                    if (pinching && e.getPointerCount() == 2) {
+                        // كمّل سحب بالإصبع الباقي بدون قفزة في المكان.
+                        pinching = false;
+                        int remaining = actionIndex == 0 ? 1 : 0;
+                        beginDrag(v, e, remaining);
+                    }
+                    return true;
+                }
+
+                if (action == MotionEvent.ACTION_UP) {
+                    finishGesture(true);
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    finishGesture(false);
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private float overlaySize(int kind) {
+        if (kind == 0) return textSizeScale;
+        if (kind == 1) return stickerSize;
+        return emojiSize;
+    }
+
+    /** يظبط حجم العنصر بعد القرص ويزامن منزلقه والمعاينة. */
+    private void setOverlaySize(int kind, float size) {
+        if (kind == 0) {
+            textSizeScale = Math.max(0.5f, Math.min(2.2f, size));
+            if (textSizeBar != null) {
+                textSizeBar.setProgress(Math.max(0, Math.min(150,
+                        (int) ((textSizeScale - 0.7f) * 100))));
+            }
+        } else if (kind == 1) {
+            stickerSize = Math.max(0.08f, Math.min(0.95f, size));
+            if (stickerSizeBar != null) {
+                stickerSizeBar.setProgress(Math.max(0, Math.min(80,
+                        (int) ((stickerSize - 0.15f) * 100))));
+            }
+        } else {
+            emojiSize = Math.max(0.05f, Math.min(0.85f, size));
+            if (emojiSizeBar != null) {
+                emojiSizeBar.setProgress(Math.max(0, Math.min(77,
+                        (int) ((emojiSize - 0.08f) * 100))));
+            }
+        }
+    }
+
+    private void refreshOverlay(int kind) {
+        if (kind == 0) refreshTextOverlay();
+        else if (kind == 1) refreshStickerOverlay();
+        else refreshEmojiOverlay();
+    }
+
+    private float[] freePos(int kind) {
+        if (kind == 0) return new float[]{textFreeX, textFreeY};
+        if (kind == 1) return new float[]{stickerFreeX, stickerFreeY};
+        return new float[]{emojiFreeX, emojiFreeY};
+    }
+
+    private void setFreePos(int kind, float fx, float fy) {
+        if (kind == 0) { textFreeX = fx; textFreeY = fy; }
+        else if (kind == 1) { stickerFreeX = fx; stickerFreeY = fy; }
+        else { emojiFreeX = fx; emojiFreeY = fy; }
+    }
+
+    private float overlayRotation(int kind) {
+        if (kind == 0) return textRotation;
+        if (kind == 1) return stickerRotation;
+        return emojiRotation;
+    }
+
+    /** يظبط دوران العنصر، وبيلصق في الزوايا المستقيمة لو قرب منها. */
+    private void setOverlayRotation(int kind, float deg) {
+        while (deg > 180f) deg -= 360f;
+        while (deg < -180f) deg += 360f;
+        float[] snaps = {0f, 90f, -90f, 180f, -180f};
+        for (float s : snaps) {
+            if (Math.abs(deg - s) < 5f) { deg = s == -180f ? 180f : s; break; }
+        }
+        if (kind == 0) textRotation = deg;
+        else if (kind == 1) stickerRotation = deg;
+        else emojiRotation = deg;
     }
 
     /** مكان وحجم الملصق في المعاينة. */
@@ -632,12 +989,11 @@ public class MainActivity extends Activity {
                 * stickerSize);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 widthPx, FrameLayout.LayoutParams.WRAP_CONTENT);
-        int vertical = stickerPosition == 0 ? Gravity.TOP
-                : stickerPosition == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
-        lp.gravity = vertical | Gravity.CENTER_HORIZONTAL;
-        lp.setMargins(0, dp(12), 0, dp(12));
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
         stickerOverlay.setLayoutParams(lp);
         stickerOverlay.setAdjustViewBounds(true);
+        stickerOverlay.setRotation(stickerRotation);
+        positionOverlay(stickerOverlay, stickerFreeX, stickerFreeY);
     }
 
     /** مكان وحجم الإيموجي في المعاينة. */
@@ -647,11 +1003,10 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
-        int vertical = emojiPosition == 0 ? Gravity.TOP
-                : emojiPosition == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
-        lp.gravity = vertical | Gravity.CENTER_HORIZONTAL;
-        lp.setMargins(0, dp(10), 0, dp(10));
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
         emojiOverlay.setLayoutParams(lp);
+        emojiOverlay.setRotation(emojiRotation);
+        positionOverlay(emojiOverlay, emojiFreeX, emojiFreeY);
     }
 
     /** شكل إطار المعاينة حسب نسبة الأبعاد المختارة للتصدير. */
@@ -661,7 +1016,7 @@ public class MainActivity extends Activity {
         int w;
         int h;
         if (aspectRatio == 1) {
-            h = dp(400);
+            h = dp(430);
             w = h * 9 / 16;
         } else if (aspectRatio == 2) {
             w = Math.min(screenW - dp(32), dp(340));
@@ -671,11 +1026,15 @@ public class MainActivity extends Activity {
             h = w * 9 / 16;
         } else {
             w = screenW;
-            h = dp(300);
+            h = dp(340);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
         lp.gravity = Gravity.CENTER_HORIZONTAL;
         previewFrame.setLayoutParams(lp);
+        previewFrame.post(new Runnable() {
+            @Override public void run() { refreshAllOverlays(); }
+        });
+        refreshBlurPreview();
         if (lastVideoW > 0 && textureView != null) {
             textureView.post(new Runnable() {
                 @Override public void run() {
@@ -787,13 +1146,14 @@ public class MainActivity extends Activity {
         addTile.setOrientation(LinearLayout.VERTICAL);
         addTile.setGravity(Gravity.CENTER);
         addTile.setBackground(rounded(CARD, 10));
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(64), dp(84));
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(58), dp(76));
         addLp.setMargins(0, 0, dp(8), 0);
         addTile.setLayoutParams(addLp);
         TextView plus = new TextView(this);
-        plus.setText("＋");
+        plus.setText("+");
         plus.setTextColor(ACCENT);
-        plus.setTextSize(26);
+        plus.setTextSize(30);
+        plus.setTypeface(Typeface.DEFAULT);
         plus.setGravity(Gravity.CENTER);
         addTile.addView(plus);
         TextView addLabel = new TextView(this);
@@ -813,12 +1173,12 @@ public class MainActivity extends Activity {
             tile.setOrientation(LinearLayout.VERTICAL);
             tile.setGravity(Gravity.CENTER);
             tile.setBackground(rounded(CARD, 10));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(84));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(58), dp(76));
             lp.setMargins(0, 0, dp(8), 0);
             tile.setLayoutParams(lp);
 
             final ImageView thumb = new ImageView(this);
-            thumb.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(56)));
+            thumb.setLayoutParams(new LinearLayout.LayoutParams(dp(50), dp(50)));
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             thumb.setBackgroundColor(Color.BLACK);
             tile.addView(thumb);
@@ -840,7 +1200,7 @@ public class MainActivity extends Activity {
         }
         if (mergeInfo != null) {
             mergeInfo.setText(clips.isEmpty()
-                    ? "ما في مقاطع لسه. أضف فيديو واحد أو أكثر، وحيندمجوا بالترتيب عند التصدير."
+                    ? "أضف فيديو واحد أو أكثر."
                     : "المقاطع: " + clips.size() + " — حتندمج بالترتيب الظاهر في الخط الزمني عند التصدير.");
         }
     }
@@ -878,43 +1238,209 @@ public class MainActivity extends Activity {
         return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
     }
 
+
+    /**
+     * أيقونة أداة مرسومة بالـ Canvas بخط أبيض بسيط زي كاب كت،
+     * بدون إيموجي ملون. kind هو ترتيب الأداة في الشريط السفلي.
+     */
+    private static class IconView extends View {
+        private final int kind;
+        private int color = 0xFFB8B8C2;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        IconView(android.content.Context context, int kind) {
+            super(context);
+            this.kind = kind;
+        }
+
+        void setIconColor(int c) {
+            color = c;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float u = Math.min(w, h) / 24f;   // شبكة 24x24
+            float ox = (w - 24f * u) / 2f;
+            float oy = (h - 24f * u) / 2f;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f * u);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            canvas.save();
+            canvas.translate(ox, oy);
+            canvas.scale(u, u);
+            switch (kind) {
+                case 0: // قوالب: شبكة مربعات
+                    roundRect(canvas, 3.5f, 3.5f, 10.5f, 10.5f);
+                    roundRect(canvas, 13.5f, 3.5f, 20.5f, 10.5f);
+                    roundRect(canvas, 3.5f, 13.5f, 10.5f, 20.5f);
+                    roundRect(canvas, 13.5f, 13.5f, 20.5f, 20.5f);
+                    break;
+                case 1: // قص: مقص
+                    canvas.drawCircle(6f, 6f, 2.6f, paint);
+                    canvas.drawCircle(6f, 18f, 2.6f, paint);
+                    line(canvas, 8.2f, 7.6f, 20f, 19f);
+                    line(canvas, 8.2f, 16.4f, 20f, 5f);
+                    break;
+                case 2: // دمج: إطاران متداخلان
+                    roundRect(canvas, 3.5f, 7f, 15.5f, 20.5f);
+                    Path p2 = new Path();
+                    p2.moveTo(8.5f, 7f);
+                    p2.lineTo(8.5f, 5.5f);
+                    p2.quadTo(8.5f, 3.5f, 10.5f, 3.5f);
+                    p2.lineTo(18.5f, 3.5f);
+                    p2.quadTo(20.5f, 3.5f, 20.5f, 5.5f);
+                    p2.lineTo(20.5f, 15.5f);
+                    p2.quadTo(20.5f, 17.5f, 18.5f, 17.5f);
+                    p2.lineTo(15.5f, 17.5f);
+                    canvas.drawPath(p2, paint);
+                    break;
+                case 3: // نص: حرف T
+                    line(canvas, 4f, 5f, 20f, 5f);
+                    line(canvas, 12f, 5f, 12f, 20f);
+                    break;
+                case 4: // ملصق: وجه مبتسم
+                    canvas.drawCircle(12f, 12f, 8.5f, paint);
+                    dot(canvas, 8.8f, 10f);
+                    dot(canvas, 15.2f, 10f);
+                    canvas.drawArc(new RectF(7.5f, 10.5f, 16.5f, 17.5f),
+                            20f, 140f, false, paint);
+                    break;
+                case 5: // فلتر: دائرتان متداخلتان
+                    canvas.drawCircle(9.5f, 12f, 6f, paint);
+                    canvas.drawCircle(15.5f, 12f, 6f, paint);
+                    break;
+                case 6: // تعديل: منزلقات
+                    line(canvas, 4f, 7f, 20f, 7f);
+                    line(canvas, 4f, 12f, 20f, 12f);
+                    line(canvas, 4f, 17f, 20f, 17f);
+                    knob(canvas, 15f, 7f);
+                    knob(canvas, 8f, 12f);
+                    knob(canvas, 17f, 17f);
+                    break;
+                case 7: // موسيقى: نوتة
+                    line(canvas, 9f, 18f, 9f, 5f);
+                    line(canvas, 18f, 16f, 18f, 3.5f);
+                    line(canvas, 9f, 5f, 18f, 3.5f);
+                    canvas.drawCircle(6.6f, 18f, 2.4f, paint);
+                    canvas.drawCircle(15.6f, 16f, 2.4f, paint);
+                    break;
+                case 8: // سرعة: عداد
+                    canvas.drawArc(new RectF(3.5f, 5f, 20.5f, 22f),
+                            180f, 180f, false, paint);
+                    line(canvas, 12f, 13.5f, 16.5f, 8.5f);
+                    dot(canvas, 12f, 13.5f);
+                    line(canvas, 4f, 19f, 20f, 19f);
+                    break;
+                case 9: // أبعاد: إطار قص
+                    line(canvas, 7f, 3.5f, 7f, 17f);
+                    line(canvas, 7f, 17f, 20.5f, 17f);
+                    line(canvas, 17f, 7f, 17f, 20.5f);
+                    line(canvas, 3.5f, 7f, 17f, 7f);
+                    break;
+                case 10: // حركة: نجمة رباعية
+                    Path star = new Path();
+                    star.moveTo(12f, 3f);
+                    star.quadTo(13.2f, 10.8f, 21f, 12f);
+                    star.quadTo(13.2f, 13.2f, 12f, 21f);
+                    star.quadTo(10.8f, 13.2f, 3f, 12f);
+                    star.quadTo(10.8f, 10.8f, 12f, 3f);
+                    star.close();
+                    canvas.drawPath(star, paint);
+                    break;
+                case 11: // صوت: ميكروفون
+                    roundRect(canvas, 9f, 3f, 15f, 14f);
+                    canvas.drawArc(new RectF(5.5f, 8f, 18.5f, 19f),
+                            0f, 180f, false, paint);
+                    line(canvas, 12f, 19f, 12f, 21.5f);
+                    break;
+                default: // تصدير: سهم طالع من صينية
+                    line(canvas, 12f, 15f, 12f, 4f);
+                    Path arrow = new Path();
+                    arrow.moveTo(6.5f, 9f);
+                    arrow.lineTo(12f, 3.5f);
+                    arrow.lineTo(17.5f, 9f);
+                    canvas.drawPath(arrow, paint);
+                    Path tray = new Path();
+                    tray.moveTo(4f, 15f);
+                    tray.lineTo(4f, 19f);
+                    tray.quadTo(4f, 20.5f, 5.5f, 20.5f);
+                    tray.lineTo(18.5f, 20.5f);
+                    tray.quadTo(20f, 20.5f, 20f, 19f);
+                    tray.lineTo(20f, 15f);
+                    canvas.drawPath(tray, paint);
+                    break;
+            }
+            canvas.restore();
+        }
+
+        private void line(Canvas c, float x1, float y1, float x2, float y2) {
+            c.drawLine(x1, y1, x2, y2, paint);
+        }
+
+        private void roundRect(Canvas c, float l, float t, float r, float b) {
+            c.drawRoundRect(new RectF(l, t, r, b), 2f, 2f, paint);
+        }
+
+        private void dot(Canvas c, float x, float y) {
+            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(color);
+            fill.setStyle(Paint.Style.FILL);
+            c.drawCircle(x, y, 1.15f, fill);
+        }
+
+        private void knob(Canvas c, float x, float y) {
+            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(0xFF101016);
+            fill.setStyle(Paint.Style.FILL);
+            c.drawCircle(x, y, 2.3f, fill);
+            c.drawCircle(x, y, 2.3f, paint);
+        }
+    }
+
     private View buildToolbar() {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setBackgroundColor(PANEL);
+        scroll.setBackgroundColor(0xFF101016);
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(6), dp(6), dp(6), dp(10));
-        String[][] tools = {
-                {"🎬", "قوالب"},
-                {"✂️", "قص"},
-                {"🎞️", "دمج"},
-                {"🔤", "نص"},
-                {"🖼️", "ملصق"},
-                {"🎨", "فلتر"},
-                {"🎚️", "تعديل"},
-                {"🎵", "موسيقى"},
-                {"⏩", "سرعة"},
-                {"📐", "أبعاد"},
-                {"✨", "حركة"},
-                {"🗣️", "صوت"},
-                {"📤", "تصدير"},
-        };
+        row.setPadding(dp(4), dp(6), dp(4), dp(8));
+        String[] tools = {"قوالب", "قص", "دمج", "نص", "ملصق", "فلتر",
+                "تعديل", "موسيقى", "سرعة", "أبعاد", "حركة", "صوت", "تصدير"};
         for (int i = 0; i < tools.length; i++) {
             final int index = i;
-            Button b = new Button(this);
-            b.setText(tools[i][0] + "\n" + tools[i][1]);
-            b.setTextSize(13);
-            b.setTextColor(MUTED);
-            b.setBackground(rounded(PANEL, 12));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(72), dp(64));
-            lp.setMargins(dp(2), 0, dp(2), 0);
-            b.setLayoutParams(lp);
-            b.setOnClickListener(new View.OnClickListener() {
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER);
+            cell.setClickable(true);
+            cell.setFocusable(true);
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(dp(62), dp(66));
+            lp.setMargins(dp(1), 0, dp(1), 0);
+            cell.setLayoutParams(lp);
+
+            IconView icon = new IconView(this, i);
+            icon.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(30)));
+            cell.addView(icon);
+
+            TextView label = new TextView(this);
+            label.setText(tools[i]);
+            label.setTextSize(11);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(3), 0, 0);
+            cell.addView(label);
+
+            cell.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { selectTool(index); }
             });
-            toolButtons.add(b);
-            row.addView(b);
+            toolButtons.add(cell);
+            toolIcons.add(icon);
+            toolLabels.add(label);
+            row.addView(cell);
         }
         scroll.addView(row);
         return scroll;
@@ -928,14 +1454,13 @@ public class MainActivity extends Activity {
             }
         }
         for (int i = 0; i < toolButtons.size(); i++) {
-            Button b = toolButtons.get(i);
-            if (i == index) {
-                b.setTextColor(ACCENT);
-                b.setBackground(rounded(CARD, 12));
-            } else {
-                b.setTextColor(MUTED);
-                b.setBackground(rounded(PANEL, 12));
-            }
+            boolean selected = i == index;
+            toolButtons.get(i).setBackground(
+                    rounded(selected ? CARD : 0xFF101016, 14));
+            toolIcons.get(i).setIconColor(selected ? Color.WHITE : MUTED);
+            toolLabels.get(i).setTextColor(selected ? ACCENT : MUTED);
+            toolLabels.get(i).setTypeface(selected
+                    ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
         if (index == TOOL_EXPORT) refreshSummary();
     }
@@ -945,11 +1470,11 @@ public class MainActivity extends Activity {
     private LinearLayout panelBase(String title) {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        panel.setPadding(dp(14), dp(10), dp(14), dp(12));
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextColor(Color.WHITE);
-        t.setTextSize(17);
+        t.setTextSize(16);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         panel.addView(t);
         return panel;
@@ -959,8 +1484,8 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextColor(MUTED);
-        t.setTextSize(13);
-        t.setPadding(0, dp(8), 0, dp(4));
+        t.setTextSize(12);
+        t.setPadding(0, dp(6), 0, dp(2));
         return t;
     }
 
@@ -968,9 +1493,9 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextColor(ACCENT);
-        t.setTextSize(16);
+        t.setTextSize(15);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(16), 0, dp(2));
+        t.setPadding(0, dp(14), 0, dp(2));
         return t;
     }
 
@@ -996,7 +1521,8 @@ public class MainActivity extends Activity {
     private Button actionButton(String text, boolean primary) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(16);
+        b.setTextSize(15);
+        b.setAllCaps(false);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         if (primary) {
             b.setTextColor(Color.BLACK);
@@ -1006,7 +1532,7 @@ public class MainActivity extends Activity {
             b.setBackground(rounded(CARD, 14));
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
         lp.setMargins(0, dp(12), 0, 0);
         b.setLayoutParams(lp);
         return b;
@@ -1017,16 +1543,21 @@ public class MainActivity extends Activity {
                                  final int[] selectedHolder,
                                  final Runnable onChange) {
         final List<Button> chips = new ArrayList<Button>();
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(10), 0, 0);
+        LinearLayout row = null;
+        int perRow = labels.length > 5 ? 4 : labels.length;
         for (int i = 0; i < labels.length; i++) {
+            if (i % perRow == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(10), 0, 0);
+                panel.addView(row);
+            }
             final int index = i;
             Button chip = new Button(this);
             chip.setText(labels[i]);
             chip.setTextSize(14);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(46), 1f);
+                    0, dp(42), 1f);
             lp.setMargins(dp(3), 0, dp(3), 0);
             chip.setLayoutParams(lp);
             chip.setOnClickListener(new View.OnClickListener() {
@@ -1040,7 +1571,6 @@ public class MainActivity extends Activity {
             chips.add(chip);
             row.addView(chip);
         }
-        panel.addView(row);
         refreshChips(chips, selectedHolder[0]);
         return chips;
     }
@@ -1094,15 +1624,29 @@ public class MainActivity extends Activity {
 
 
     private LinearLayout buildTemplatesPanel() {
-        LinearLayout panel = panelBase("🎬 قوالب جاهزة");
-        panel.addView(note("اختار قالب، وبيطبق الأبعاد والفلتر والحركة والنص والإيموجي والسرعة مرة واحدة وتشوفها في المعاينة. بعدها عدّل براحتك من الأدوات العادية. ملحوظة: القالب بيبدل النص الحالي بنص نموذجي تقدر تغيّره من أداة «نص»."));
+        LinearLayout panel = panelBase("قوالب جاهزة");
+        panel.addView(note("ضغطة واحدة تطبق الشكل كله. عدّل بعدها من الأدوات."));
+        panel.addView(sectionHeader("قوالبك"));
+        panel.addView(note("احفظ إعداداتك الحالية كقالب خاص بيك."));
+        myTemplateNameInput = input("اسم قالبك (مثال: ستايل قناتي)", false);
+        panel.addView(myTemplateNameInput);
+        Button saveMine = actionButton("احفظ الإعدادات الحالية كقالب", true);
+        saveMine.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { saveMyTemplate(); }
+        });
+        panel.addView(saveMine);
+        myTemplatesBox = new LinearLayout(this);
+        myTemplatesBox.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(myTemplatesBox);
+        rebuildMyTemplates();
+
         for (int rowStart = 0; rowStart < TEMPLATES.length; rowStart += 2) {
             if (rowStart == 0) {
-                panel.addView(sectionHeader("🕌 قوالب القرآن الكريم"));
-                panel.addView(note("قوالب هادئة للآيات والتلاوة والأذكار، والسرعة ثابتة عشان صوت التلاوة ما يتغير. بعد القوالب في آيات قصيرة جاهزة تختار منها، أو اكتب الآية بنفسك من أداة «نص». راجع أي آية من مصحف موثوق قبل النشر."));
+                panel.addView(sectionHeader("قوالب القرآن الكريم"));
+                panel.addView(note("راجع الآية من مصحف موثوق قبل النشر."));
             } else if (rowStart == QURAN_TEMPLATE_COUNT) {
                 addAyahSection(panel);
-                panel.addView(sectionHeader("🎬 قوالب عامة"));
+                panel.addView(sectionHeader("قوالب عامة"));
             }
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1111,14 +1655,14 @@ public class MainActivity extends Activity {
                 final int index = i;
                 Template t = TEMPLATES[i];
                 Button card = new Button(this);
-                card.setText(t.icon + " " + t.name + "\n" + t.desc);
+                card.setText(t.name + "\n" + t.desc);
                 card.setTextSize(15);
                 card.setTextColor(Color.WHITE);
                 card.setTypeface(Typeface.DEFAULT_BOLD);
                 card.setGravity(Gravity.CENTER);
                 card.setAllCaps(false);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, dp(92), 1f);
+                        0, dp(78), 1f);
                 lp.setMargins(dp(4), 0, dp(4), 0);
                 card.setLayoutParams(lp);
                 card.setOnClickListener(new View.OnClickListener() {
@@ -1132,7 +1676,7 @@ public class MainActivity extends Activity {
             panel.addView(row);
         }
         refreshTemplateCards();
-        panel.addView(note("القوالب ما بتمس مقاطعك ولا الموسيقى ولا الملصق ولا التعليق الصوتي — بتظبط شكل الفيديو بس."));
+        panel.addView(note("القوالب بتظبط الشكل بس، ما بتمس مقاطعك."));
         return panel;
     }
 
@@ -1150,8 +1694,8 @@ public class MainActivity extends Activity {
 
     /** قسم الآيات الجاهزة: اختيار آية يركّبها نصاً على الفيديو. */
     private void addAyahSection(LinearLayout panel) {
-        panel.addView(sectionHeader("📖 آيات جاهزة"));
-        panel.addView(note("اختار آية، وبتتركب نصاً على الفيديو وتظهر في المعاينة. عدّل مكانها ولونها وحجمها من أداة «نص». راجع الآية من مصحف موثوق قبل النشر."));
+        panel.addView(sectionHeader("آيات جاهزة"));
+        panel.addView(note("اختار آية تتركب على الفيديو."));
         CheckBox refCheck = new CheckBox(this);
         refCheck.setText("إظهار المرجع تحت الآية");
         refCheck.setTextColor(Color.WHITE);
@@ -1180,7 +1724,7 @@ public class MainActivity extends Activity {
                 card.setGravity(Gravity.CENTER);
                 card.setAllCaps(false);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, dp(92), 1f);
+                        0, dp(78), 1f);
                 lp.setMargins(dp(4), 0, dp(4), 0);
                 card.setLayoutParams(lp);
                 card.setOnClickListener(new View.OnClickListener() {
@@ -1197,7 +1741,7 @@ public class MainActivity extends Activity {
         audioRow.setOrientation(LinearLayout.HORIZONTAL);
         audioRow.setPadding(0, dp(12), 0, 0);
         Button listen = new Button(this);
-        listen.setText("🔊 اسمع الآية");
+        listen.setText("اسمع الآية");
         listen.setTextSize(15);
         listen.setTypeface(Typeface.DEFAULT_BOLD);
         listen.setTextColor(Color.BLACK);
@@ -1212,7 +1756,7 @@ public class MainActivity extends Activity {
         });
         audioRow.addView(listen);
         Button mount = new Button(this);
-        mount.setText("🎙️ ركّب صوتها في التصدير");
+        mount.setText("ركّب صوتها في التصدير");
         mount.setTextSize(15);
         mount.setTypeface(Typeface.DEFAULT_BOLD);
         mount.setTextColor(Color.WHITE);
@@ -1227,7 +1771,7 @@ public class MainActivity extends Activity {
         });
         audioRow.addView(mount);
         panel.addView(audioRow);
-        panel.addView(note("صوت الآية نطق آلي من محرك صوت جهازك، ما تلاوة قارئ. الدعم العربي حسب جهازك — لو ما اشتغل، ثبّت صوت عربي من إعدادات الجهاز. «ركّب صوتها» بيحط الآية في التعليق الصوتي، وبتتسمع فوق الفيديو عند التصدير."));
+        panel.addView(note("الصوت نطق آلي من جهازك، ما تلاوة قارئ."));
         refreshAyahCards();
     }
 
@@ -1258,7 +1802,7 @@ public class MainActivity extends Activity {
         refreshSummary();
         if (announce) {
             String msg = "اتركبت الآية [" + a.reference
-                    + "] ✅ عدّل مكانها ولونها من أداة «نص»";
+                    + "] عدّل مكانها ولونها من أداة «نص»";
             setStatus(msg);
             toast(msg);
         }
@@ -1282,7 +1826,7 @@ public class MainActivity extends Activity {
         if (r == TextToSpeech.ERROR) {
             toast("ما قدرنا نشغّل الصوت، جرّب تاني");
         } else {
-            setStatus("🔊 نطق آلي للآية من جهازك (ما تلاوة قارئ)");
+            setStatus("نطق آلي للآية من جهازك (ما تلاوة قارئ)");
         }
     }
 
@@ -1300,15 +1844,295 @@ public class MainActivity extends Activity {
             voiceInput.setSelection(AYAHS[appliedAyah].text.length());
         }
         refreshSummary();
-        String msg = "اتركب صوت الآية في التصدير 🎙️ نطق آلي من جهازك، ما تلاوة قارئ";
+        String msg = "اتركب صوت الآية في التصدير نطق آلي من جهازك، ما تلاوة قارئ";
         setStatus(msg);
         toast(msg);
+    }
+
+    // ------------------------------------------------------------ قوالبك
+
+    private android.content.SharedPreferences templatePrefs() {
+        return getSharedPreferences("hsm_my_templates", MODE_PRIVATE);
+    }
+
+    private org.json.JSONArray loadMyTemplates() {
+        try {
+            String raw = templatePrefs().getString("templates", "[]");
+            return new org.json.JSONArray(raw);
+        } catch (Exception e) {
+            return new org.json.JSONArray();
+        }
+    }
+
+    private void storeMyTemplates(org.json.JSONArray arr) {
+        templatePrefs().edit().putString("templates", arr.toString()).apply();
+    }
+
+    /** يحفظ الإعدادات الحالية كقالب خاص باسم يختاره المستخدم. */
+    private void saveMyTemplate() {
+        String name = myTemplateNameInput == null ? ""
+                : myTemplateNameInput.getText().toString().trim();
+        if (name.length() == 0) {
+            toast("اكتب اسم للقالب أول");
+            return;
+        }
+        try {
+            org.json.JSONArray arr = loadMyTemplates();
+            // نفس الاسم بيبدل القالب القديم بدل ما يتكرر
+            org.json.JSONArray kept = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                if (!name.equals(arr.getJSONObject(i).optString("name"))) {
+                    kept.put(arr.get(i));
+                }
+            }
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("name", name);
+            o.put("aspect", aspectRatio);
+            o.put("quality", quality);
+            o.put("background", backgroundMode);
+            o.put("textRotation", textRotation);
+            o.put("stickerRotation", stickerRotation);
+            o.put("emojiRotation", emojiRotation);
+            o.put("transition", transitionMode);
+            o.put("soundEffect", soundEffect);
+            o.put("soundEffectVolume", soundEffectVolume);
+            o.put("filter", filterIndex);
+            o.put("brightness", brightness);
+            o.put("contrast", contrast);
+            o.put("saturation", saturation);
+            o.put("temperature", temperature);
+            o.put("fadeLift", fadeLift);
+            o.put("vignette", vignette);
+            o.put("motion", motionEffect);
+            o.put("speed", speed);
+            o.put("text", textInput == null ? ""
+                    : textInput.getText().toString());
+            o.put("textPosition", textPosition);
+            o.put("textColor", textColorIndex);
+            o.put("textStyle", textStyle);
+            o.put("textFont", textFont);
+            o.put("textSize", textSizeScale);
+            o.put("textX", textFreeX);
+            o.put("textY", textFreeY);
+            o.put("emoji", emoji == null ? "" : emoji);
+            o.put("emojiPosition", emojiPosition);
+            o.put("emojiSize", emojiSize);
+            o.put("emojiX", emojiFreeX);
+            o.put("emojiY", emojiFreeY);
+            o.put("stickerPosition", stickerPosition);
+            o.put("stickerSize", stickerSize);
+            o.put("stickerX", stickerFreeX);
+            o.put("stickerY", stickerFreeY);
+            kept.put(o);
+            storeMyTemplates(kept);
+            myTemplateNameInput.setText("");
+            rebuildMyTemplates();
+            String msg = "اتحفظ قالبك «" + name + "»";
+            setStatus(msg);
+            toast(msg);
+        } catch (Exception e) {
+            toast("ما قدرنا نحفظ القالب: " + e.getMessage());
+        }
+    }
+
+    /** يعيد بناء قائمة قوالب المستخدم في لوحة القوالب. */
+    private void rebuildMyTemplates() {
+        if (myTemplatesBox == null) return;
+        myTemplatesBox.removeAllViews();
+        org.json.JSONArray arr = loadMyTemplates();
+        if (arr.length() == 0) {
+            myTemplatesBox.addView(note("ما عندك قوالب خاصة لسه."));
+            return;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            final int index = i;
+            String name = arr.optJSONObject(i) == null ? "قالب"
+                    : arr.optJSONObject(i).optString("name", "قالب");
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(10), 0, 0);
+            Button card = new Button(this);
+            card.setText("" + name);
+            card.setTextSize(15);
+            card.setTextColor(Color.WHITE);
+            card.setTypeface(Typeface.DEFAULT_BOLD);
+            card.setAllCaps(false);
+            GradientDrawable bg = rounded(0xFF2A2412, 16);
+            if (name.equals(appliedMyTemplate)) {
+                bg.setStroke(dp(3), ACCENT);
+            } else {
+                bg.setStroke(dp(1), 0xFF3A3A44);
+            }
+            card.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(64), 1f);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            card.setLayoutParams(lp);
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    applyMyTemplate(index);
+                }
+            });
+            row.addView(card);
+            Button del = new Button(this);
+            del.setText("🗑️");
+            del.setTextSize(18);
+            del.setBackground(rounded(CARD, 16));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    dp(64), dp(64));
+            dlp.setMargins(dp(4), 0, dp(4), 0);
+            del.setLayoutParams(dlp);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    deleteMyTemplate(index);
+                }
+            });
+            row.addView(del);
+            myTemplatesBox.addView(row);
+        }
+    }
+
+    private void deleteMyTemplate(int index) {
+        try {
+            org.json.JSONArray arr = loadMyTemplates();
+            if (index < 0 || index >= arr.length()) return;
+            String name = arr.getJSONObject(index).optString("name");
+            org.json.JSONArray kept = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                if (i != index) kept.put(arr.get(i));
+            }
+            storeMyTemplates(kept);
+            if (name.equals(appliedMyTemplate)) appliedMyTemplate = null;
+            rebuildMyTemplates();
+            toast("اتحذف قالب «" + name + "»");
+        } catch (Exception e) {
+            toast("ما قدرنا نحذف القالب");
+        }
+    }
+
+    /** يطبق قالباً خاصاً محفوظاً ويزامن المعاينة وكل الأدوات. */
+    private void applyMyTemplate(int index) {
+        try {
+            org.json.JSONArray arr = loadMyTemplates();
+            if (index < 0 || index >= arr.length()) return;
+            org.json.JSONObject o = arr.getJSONObject(index);
+            appliedMyTemplate = o.optString("name");
+            appliedTemplate = -1;
+            appliedAyah = -1;
+            refreshTemplateCards();
+            refreshAyahCards();
+
+            aspectRatio = o.optInt("aspect", 0);
+            quality = o.optInt("quality", 1080);
+            backgroundMode = Math.max(0, Math.min(7, o.optInt("background", 0)));
+            refreshPreviewAspect();
+            refreshChips(aspectChips, aspectRatio);
+            refreshChips(qualityChips, quality <= 720 ? 0 : 1);
+            refreshChips(backgroundChips, backgroundMode);
+            refreshBlurPreview();
+            transitionMode = Math.max(0, Math.min(3,
+                    o.optInt("transition", 1)));
+            refreshChips(transitionChips, transitionMode);
+            soundEffect = Math.max(0, Math.min(6,
+                    o.optInt("soundEffect", 0)));
+            soundEffectVolume = (float) Math.max(0.0, Math.min(1.0,
+                    o.optDouble("soundEffectVolume", 0.8)));
+            refreshChips(soundEffectChips, soundEffect);
+            if (soundEffectVolumeBar != null) {
+                soundEffectVolumeBar.setProgress(
+                        (int) (soundEffectVolume * 100));
+            }
+
+            filterIndex = o.optInt("filter", 0);
+            brightness = (float) o.optDouble("brightness", 0);
+            contrast = (float) o.optDouble("contrast", 1);
+            saturation = (float) o.optDouble("saturation", 1);
+            temperature = (float) o.optDouble("temperature", 0);
+            fadeLift = (float) o.optDouble("fadeLift", 0);
+            vignette = (float) o.optDouble("vignette", 0);
+            syncAdjustSliders();
+            applyFilterPreview();
+            refreshChips(filterChips, filterIndex);
+
+            motionEffect = o.optInt("motion", 0);
+            refreshChips(motionChips, motionEffect);
+            updateMotionPreview();
+            startMotionPreview();
+
+            speed = (float) o.optDouble("speed", 1.0);
+            refreshSpeedChips();
+
+            textPosition = o.optInt("textPosition", 2);
+            textColorIndex = o.optInt("textColor", 0);
+            textStyle = o.optInt("textStyle", 0);
+            textFont = o.optInt("textFont", 1);
+            textSizeScale = (float) o.optDouble("textSize", 1.0);
+            textFreeX = (float) o.optDouble("textX", 0.5);
+            textFreeY = (float) o.optDouble("textY",
+                    presetY(textPosition, true));
+            refreshChips(textPosChips, textPosition);
+            refreshChips(textColorChips, textColorIndex);
+            refreshChips(textStyleChips, textStyle);
+            refreshChips(textFontChips, textFont);
+            if (textSizeBar != null) {
+                textSizeBar.setProgress((int) ((textSizeScale - 0.7f) * 100));
+            }
+            if (textInput != null) {
+                String t = o.optString("text", "");
+                textInput.setText(t);
+                textInput.setSelection(t.length());
+            }
+            refreshTextOverlay();
+
+            String savedEmoji = o.optString("emoji", "");
+            emoji = savedEmoji.length() == 0 ? null : savedEmoji;
+            emojiPosition = o.optInt("emojiPosition", 0);
+            emojiSize = (float) o.optDouble("emojiSize", 0.25);
+            emojiFreeX = (float) o.optDouble("emojiX", 0.5);
+            emojiFreeY = (float) o.optDouble("emojiY",
+                    presetY(emojiPosition, false));
+            refreshChips(emojiPosChips, emojiPosition);
+            if (emojiSizeBar != null) {
+                emojiSizeBar.setProgress((int) ((emojiSize - 0.08f) * 100));
+            }
+            if (emoji == null) {
+                emojiOverlay.setVisibility(View.GONE);
+            } else {
+                emojiOverlay.setText(emoji);
+                emojiOverlay.setVisibility(View.VISIBLE);
+            }
+            refreshEmojiOverlay();
+
+            stickerPosition = o.optInt("stickerPosition", 0);
+            stickerSize = (float) o.optDouble("stickerSize", 0.35);
+            stickerFreeX = (float) o.optDouble("stickerX", 0.5);
+            stickerFreeY = (float) o.optDouble("stickerY",
+                    presetY(stickerPosition, false));
+            textRotation = (float) o.optDouble("textRotation", 0);
+            stickerRotation = (float) o.optDouble("stickerRotation", 0);
+            emojiRotation = (float) o.optDouble("emojiRotation", 0);
+            refreshChips(stickerPosChips, stickerPosition);
+            if (stickerSizeBar != null) {
+                stickerSizeBar.setProgress((int) ((stickerSize - 0.15f) * 100));
+            }
+            refreshStickerOverlay();
+
+            rebuildMyTemplates();
+            refreshSummary();
+            String msg = "اتطبق قالبك «" + appliedMyTemplate + "»";
+            setStatus(msg);
+            toast(msg);
+        } catch (Exception e) {
+            toast("ما قدرنا نطبق القالب: " + e.getMessage());
+        }
     }
 
     /** يطبق إعدادات القالب كلها مرة واحدة ويزامن المعاينة والأدوات. */
     private void applyTemplate(int index) {
         Template t = TEMPLATES[index];
         appliedTemplate = index;
+        appliedMyTemplate = null;
+        rebuildMyTemplates();
         appliedAyah = -1;
         refreshAyahCards();
 
@@ -1328,6 +2152,9 @@ public class MainActivity extends Activity {
         refreshSpeedChips();
 
         textPosition = t.textPosition;
+        textRotation = 0f;
+        textFreeX = 0.5f;
+        textFreeY = presetY(textPosition, true);
         textColorIndex = t.textColor;
         textStyle = t.textStyle;
         textSizeScale = t.textSize;
@@ -1346,6 +2173,9 @@ public class MainActivity extends Activity {
 
         emoji = t.emoji;
         emojiPosition = t.emojiPosition;
+        emojiRotation = 0f;
+        emojiFreeX = 0.5f;
+        emojiFreeY = presetY(emojiPosition, false);
         emojiSize = t.emojiSize;
         refreshChips(emojiPosChips, emojiPosition);
         if (emojiSizeBar != null) {
@@ -1361,19 +2191,19 @@ public class MainActivity extends Activity {
 
         refreshTemplateCards();
         refreshSummary();
-        String msg = "اتطبق قالب «" + t.name + "» ✅ عدّل براحتك من الأدوات";
+        String msg = "اتطبق قالب «" + t.name + "» عدّل براحتك من الأدوات";
         setStatus(msg);
         toast(msg);
     }
 
     private LinearLayout buildTrimPanel() {
-        LinearLayout panel = panelBase("✂️ قص وتقسيم");
-        panel.addView(note("حدد بداية ونهاية الجزء العايزو بالثواني. القص السريع بيحفظ بدون إعادة ترميز، وعند التصدير النهائي بيُطبق القص على الفيديو الواحد."));
+        LinearLayout panel = panelBase("قص وتقسيم");
+        panel.addView(note("حدد البداية والنهاية بالثواني."));
         startInput = input("البداية بالثواني (مثال: 5)", true);
         endInput = input("النهاية بالثواني (مثال: 20)", true);
         panel.addView(startInput);
         panel.addView(endInput);
-        Button quickTrim = actionButton("✂️ قص سريع وحفظ", true);
+        Button quickTrim = actionButton("قص سريع وحفظ", true);
         quickTrim.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { quickTrim(); }
         });
@@ -1390,7 +2220,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildMergePanel() {
-        LinearLayout panel = panelBase("🎞️ دمج مقاطع");
+        LinearLayout panel = panelBase("دمج مقاطع");
         mergeInfo = note("");
         panel.addView(mergeInfo);
         Button add = actionButton("＋ إضافة فيديوهات", true);
@@ -1412,25 +2242,76 @@ public class MainActivity extends Activity {
             }
         });
         panel.addView(clear);
-        transitionCheck = new CheckBox(this);
-        transitionCheck.setText("انتقال تلاشي بين المقاطع عند التصدير");
-        transitionCheck.setTextColor(Color.WHITE);
-        transitionCheck.setChecked(fadeTransition);
-        transitionCheck.setPadding(0, dp(12), 0, 0);
-        transitionCheck.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                fadeTransition = transitionCheck.isChecked();
-                refreshSummary();
-            }
+        panel.addView(note("الانتقال بين المقاطع عند التصدير"));
+        final int[] transitionHolder = {transitionMode};
+        transitionChips.addAll(chipRow(panel, TRANSITION_NAMES,
+                transitionHolder, new Runnable() {
+                    @Override public void run() {
+                        transitionMode = transitionHolder[0];
+                    }
+                }));
+        panel.addView(note("الانتقال نصف ثانية بين كل مقطع والبعده."));
+        Button previewTransition = actionButton("معاينة الانتقال", false);
+        previewTransition.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { previewTransition(); }
         });
-        panel.addView(transitionCheck);
-        panel.addView(note("التلاشي عبر الأسود: آخر نصف ثانية من كل مقطع تتلاشى، وأول نصف ثانية من البعده تظهر تدريجياً. المقاطع المختلفة في الحجم بتتظبط على حجم أول مقطع مع أشرطة سوداء عند الحاجة."));
+        panel.addView(previewTransition);
+        panel.addView(note("المعاينة تقريبية، والتصدير هو الأصل."));
         return panel;
     }
 
+    /** معاينة تقريبية لشكل الانتقال على إطار المعاينة الحالي. */
+    private void previewTransition() {
+        if (textureView == null || clips.isEmpty()) {
+            toast("اختار فيديو أول");
+            return;
+        }
+        if (transitionMode == 0) {
+            toast("اختار نوع انتقال أول");
+            return;
+        }
+        textureView.animate().cancel();
+        textureView.setAlpha(1f);
+        textureView.setTranslationX(0f);
+        textureView.setScaleX(1f);
+        textureView.setScaleY(1f);
+        if (transitionMode == 1) {           // تلاشي
+            textureView.animate().alpha(0f).setDuration(500)
+                    .withEndAction(new Runnable() {
+                        @Override public void run() {
+                            textureView.animate().alpha(1f)
+                                    .setDuration(500).start();
+                        }
+                    }).start();
+        } else if (transitionMode == 2) {    // انزلاق
+            float w = previewFrame == null ? 300f : previewFrame.getWidth();
+            textureView.animate().translationX(-w).setDuration(500)
+                    .withEndAction(new Runnable() {
+                        @Override public void run() {
+                            textureView.setTranslationX(w);
+                            textureView.animate().translationX(0f)
+                                    .setDuration(500).start();
+                        }
+                    }).start();
+        } else {                             // تكبير
+            textureView.animate().scaleX(0.6f).scaleY(0.6f)
+                    .alpha(0.3f).setDuration(500)
+                    .withEndAction(new Runnable() {
+                        @Override public void run() {
+                            textureView.setScaleX(1.35f);
+                            textureView.setScaleY(1.35f);
+                            textureView.animate().scaleX(1f).scaleY(1f)
+                                    .alpha(1f).setDuration(500).start();
+                        }
+                    }).start();
+        }
+        setStatus("دي معاينة تقريبية للانتقال: "
+                + TRANSITION_NAMES[transitionMode]);
+    }
+
     private LinearLayout buildTextPanel() {
-        LinearLayout panel = panelBase("🔤 نص على الفيديو");
-        panel.addView(note("اكتب العنوان، واختار مكانه ولونه وحجمه. بيظهر في المعاينة وبيترسم على الفيديو عند التصدير."));
+        LinearLayout panel = panelBase("نص على الفيديو");
+        panel.addView(note("اسحب النص، كبّره بالقرص، ولفّه بإصبعين."));
         textInput = input("اكتب النص هنا...", false);
         textInput.setSingleLine(false);
         textInput.setMinLines(2);
@@ -1457,6 +2338,9 @@ public class MainActivity extends Activity {
                 new Runnable() {
                     @Override public void run() {
                         textPosition = posHolder[0];
+                        textRotation = 0f;
+                        textFreeX = 0.5f;
+                        textFreeY = presetY(textPosition, true);
                         refreshTextOverlay();
                     }
                 }));
@@ -1481,7 +2365,18 @@ public class MainActivity extends Activity {
                     }
                 }));
 
-        textSizeBar = sliderRow(panel, "حجم النص", 90, 30, new IntCallback() {
+        panel.addView(note("خط النص"));
+        final int[] fontHolder = {textFont};
+        textFontChips.addAll(chipRow(panel, TEXT_FONT_NAMES, fontHolder,
+                new Runnable() {
+                    @Override public void run() {
+                        textFont = fontHolder[0];
+                        refreshTextOverlay();
+                    }
+                }));
+        panel.addView(note("شكل الخط حسب خطوط تلفونك."));
+
+        textSizeBar = sliderRow(panel, "حجم النص", 150, 30, new IntCallback() {
             @Override public void accept(int value) {
                 textSizeScale = 0.7f + value / 100f;
                 refreshTextOverlay();
@@ -1491,10 +2386,10 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildStickerPanel() {
-        LinearLayout panel = panelBase("🖼️ ملصق / صورة فوق الفيديو");
+        LinearLayout panel = panelBase("ملصق / صورة فوق الفيديو");
         stickerLabel = note("ما في ملصق مختار");
         panel.addView(stickerLabel);
-        Button pick = actionButton("🖼️ اختيار صورة", true);
+        Button pick = actionButton("اختيار صورة", true);
         pick.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pickSticker(); }
         });
@@ -1506,11 +2401,14 @@ public class MainActivity extends Activity {
                 new Runnable() {
                     @Override public void run() {
                         stickerPosition = posHolder[0];
+                        stickerRotation = 0f;
+                        stickerFreeX = 0.5f;
+                        stickerFreeY = presetY(stickerPosition, false);
                         refreshStickerOverlay();
                     }
                 }));
 
-        sliderRow(panel, "حجم الملصق", 65, 20, new IntCallback() {
+        stickerSizeBar = sliderRow(panel, "حجم الملصق", 80, 20, new IntCallback() {
             @Override public void accept(int value) {
                 stickerSize = 0.15f + value / 100f;
                 refreshStickerOverlay();
@@ -1550,7 +2448,7 @@ public class MainActivity extends Activity {
                         emojiOverlay.setVisibility(View.VISIBLE);
                         refreshEmojiOverlay();
                         refreshSummary();
-                        setStatus("اتختار الإيموجي " + picked + " ✅");
+                        setStatus("اتختار الإيموجي " + picked + "");
                     }
                 });
                 emojiRow.addView(b);
@@ -1563,10 +2461,13 @@ public class MainActivity extends Activity {
                 new Runnable() {
                     @Override public void run() {
                         emojiPosition = emojiPosHolder[0];
+                        emojiRotation = 0f;
+                        emojiFreeX = 0.5f;
+                        emojiFreeY = presetY(emojiPosition, false);
                         refreshEmojiOverlay();
                     }
                 }));
-        emojiSizeBar = sliderRow(panel, "حجم الإيموجي", 50, 17, new IntCallback() {
+        emojiSizeBar = sliderRow(panel, "حجم الإيموجي", 77, 17, new IntCallback() {
             @Override public void accept(int value) {
                 emojiSize = 0.08f + value / 100f;
                 refreshEmojiOverlay();
@@ -1581,13 +2482,13 @@ public class MainActivity extends Activity {
             }
         });
         panel.addView(clearEmoji);
-        panel.addView(note("الملصق والإيموجي بيظهروا في المعاينة وبيترسموا على الفيديو عند التصدير. الصور الشفافة PNG بتطلع أحلى."));
+        panel.addView(note("اسحب الملصق على المعاينة، وكبّره بالقرص."));
         return panel;
     }
 
     private LinearLayout buildFilterPanel() {
-        LinearLayout panel = panelBase("🎨 فلاتر لونية");
-        panel.addView(note("اختار فلتر، بيظهر في المعاينة وبيتطبق عند التصدير. تقدر تظبطه بعدها من أداة «تعديل»."));
+        LinearLayout panel = panelBase("فلاتر لونية");
+        panel.addView(note("بيظهر في المعاينة ويتطبق عند التصدير."));
         final int[] holder = {filterIndex};
         String[] firstRow = {FILTER_NAMES[0], FILTER_NAMES[1], FILTER_NAMES[2]};
         String[] secondRow = {FILTER_NAMES[3], FILTER_NAMES[4], FILTER_NAMES[5]};
@@ -1647,8 +2548,8 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildAdjustPanel() {
-        LinearLayout panel = panelBase("🎚️ تعديل يدوي");
-        panel.addView(note("حرّك المنزلقات، والتغيير بيظهر في المعاينة وبيتطبق عند التصدير."));
+        LinearLayout panel = panelBase("تعديل يدوي");
+        panel.addView(note("التغيير بيظهر في المعاينة طوالي."));
         brightnessBar = sliderRow(panel, "السطوع", 100, 50, new IntCallback() {
             @Override public void accept(int value) {
                 brightness = value / 100f - 0.5f;
@@ -1692,10 +2593,10 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildMusicPanel() {
-        LinearLayout panel = panelBase("🎵 موسيقى");
+        LinearLayout panel = panelBase("موسيقى");
         musicLabel = note("ما في موسيقى مختارة");
         panel.addView(musicLabel);
-        Button pick = actionButton("🎵 اختيار ملف صوت", true);
+        Button pick = actionButton("اختيار ملف صوت", true);
         pick.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pickMusic(); }
         });
@@ -1726,13 +2627,87 @@ public class MainActivity extends Activity {
                 originalVolume = value / 100f;
             }
         });
-        panel.addView(note("لو الموسيقى أقصر من الفيديو بتتعاد من الأول. منزلق الصوت الأصلي بيشتغل لو خيار إبقاء صوت الفيديو مفعّل فوق."));
+        panel.addView(note("الموسيقى القصيرة بتتعاد من الأول."));
+
+        panel.addView(sectionHeader("مؤثر صوتي جاهز"));
+        panel.addView(note("نغمات جاهزة من داخل التطبيق."));
+        final int[] effectHolder = {soundEffect};
+        soundEffectChips.addAll(chipRow(panel, SOUND_EFFECT_NAMES,
+                effectHolder, new Runnable() {
+                    @Override public void run() {
+                        soundEffect = effectHolder[0];
+                    }
+                }));
+        soundEffectVolumeBar = sliderRow(panel, "حجم المؤثر الصوتي",
+                100, 80, new IntCallback() {
+                    @Override public void accept(int value) {
+                        soundEffectVolume = value / 100f;
+                    }
+                });
+        Button previewEffect = actionButton("اسمع المؤثر", false);
+        previewEffect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { previewSoundEffect(); }
+        });
+        panel.addView(previewEffect);
         return panel;
     }
 
+    /** يسمع المؤثر المختار فوراً بنفس الصوت المولّد للتصدير. */
+    private void previewSoundEffect() {
+        if (soundEffect == 0) {
+            toast("اختار مؤثر صوتي أول");
+            return;
+        }
+        final int type = soundEffect;
+        final float volume = soundEffectVolume;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                AudioTrack track = null;
+                try {
+                    short[] pcm = Transcoder.generateEffectPcm(type);
+                    for (int i = 0; i < pcm.length; i++) {
+                        pcm[i] = (short) Math.max(-32768,
+                                Math.min(32767, pcm[i] * volume));
+                    }
+                    int minBuffer = AudioTrack.getMinBufferSize(44100,
+                            AudioFormat.CHANNEL_OUT_STEREO,
+                            AudioFormat.ENCODING_PCM_16BIT);
+                    track = new AudioTrack.Builder()
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build())
+                            .setAudioFormat(new AudioFormat.Builder()
+                                    .setSampleRate(44100)
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                                    .build())
+                            .setBufferSizeInBytes(Math.max(minBuffer,
+                                    pcm.length * 2))
+                            .setTransferMode(AudioTrack.MODE_STATIC)
+                            .build();
+                    track.write(pcm, 0, pcm.length);
+                    track.play();
+                    Thread.sleep(pcm.length * 1000L / (44100L * 2L) + 150L);
+                } catch (Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            toast("ما قدرنا نسمع المؤثر في الجهاز دا");
+                        }
+                    });
+                } finally {
+                    if (track != null) {
+                        try { track.stop(); } catch (Exception ignored) { }
+                        track.release();
+                    }
+                }
+            }
+        }).start();
+    }
+
     private LinearLayout buildSpeedPanel() {
-        LinearLayout panel = panelBase("⏩ سرعة التشغيل");
-        panel.addView(note("اختار السرعة، وبتتطبق على الفيديو والصوت عند التصدير."));
+        LinearLayout panel = panelBase("سرعة التشغيل");
+        panel.addView(note("بتتطبق على الفيديو والصوت."));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(12), 0, 0);
@@ -1777,8 +2752,8 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildAspectPanel() {
-        LinearLayout panel = panelBase("📐 أبعاد وجودة التصدير");
-        panel.addView(note("اختار نسبة الأبعاد: 9:16 لتيك توك وريلز، 1:1 مربع، 16:9 ليوتيوب. شكل المعاينة بيتغير مع اختيارك."));
+        LinearLayout panel = panelBase("أبعاد وجودة التصدير");
+        panel.addView(note("9:16 لتيك توك، 16:9 ليوتيوب."));
         final int[] aspectHolder = {aspectRatio};
         aspectChips.addAll(chipRow(panel, ASPECT_NAMES, aspectHolder,
                 new Runnable() {
@@ -1789,18 +2764,28 @@ public class MainActivity extends Activity {
                 }));
         panel.addView(note("جودة التصدير"));
         final int[] qualityHolder = {quality <= 720 ? 0 : 1};
-        chipRow(panel, QUALITY_NAMES, qualityHolder, new Runnable() {
+        qualityChips.addAll(chipRow(panel, QUALITY_NAMES, qualityHolder,
+                new Runnable() {
             @Override public void run() {
                 quality = qualityHolder[0] == 0 ? 720 : 1080;
             }
-        });
-        panel.addView(note("الفيديو بيتحط كامل بدون قص، ولو نسبته مختلفة عن المختارة بتظهر أشرطة سوداء. 720p أسرع وأخف، و1080p أوضح."));
+        }));
+        panel.addView(note("خلفية الفراغ"));
+        final int[] bgHolder = {backgroundMode};
+        backgroundChips.addAll(chipRow(panel, BACKGROUND_NAMES, bgHolder,
+                new Runnable() {
+                    @Override public void run() {
+                        backgroundMode = bgHolder[0];
+                        refreshBlurPreview();
+                    }
+                }));
+        panel.addView(note("720p أسرع، 1080p أوضح."));
         return panel;
     }
 
     private LinearLayout buildMotionPanel() {
-        LinearLayout panel = panelBase("✨ تأثير حركي");
-        panel.addView(note("تكبير تدريجي أو تصغير على مدة الفيديو كلها، أو اهتزاز خفيف. بيظهر في المعاينة وبيتطبق عند التصدير."));
+        LinearLayout panel = panelBase("تأثير حركي");
+        panel.addView(note("على مدة الفيديو كلها."));
         final int[] motionHolder = {motionEffect};
         motionChips.addAll(chipRow(panel, MOTION_NAMES, motionHolder,
                 new Runnable() {
@@ -1810,14 +2795,14 @@ public class MainActivity extends Activity {
                         startMotionPreview();
                     }
                 }));
-        panel.addView(note("معاينة الحركة تقريبية، والتصدير هو الأدق. الاهتزاز خفيف عشان ما يدوّخ المشاهد."));
+        panel.addView(note("معاينة الحركة تقريبية."));
         return panel;
     }
 
 
     private LinearLayout buildVoicePanel() {
-        LinearLayout panel = panelBase("🗣️ توليد الصوت من النص");
-        panel.addView(note("اكتب الكلام، واسمعه بصوت الجهاز، وعند التصدير بيتركب تعليق صوتي فوق الفيديو من البداية."));
+        LinearLayout panel = panelBase("توليد الصوت من النص");
+        panel.addView(note("اكتب الكلام ويتركب صوت فوق الفيديو."));
         voiceInput = input("اكتب نص التعليق الصوتي هنا...", false);
         voiceInput.setMinLines(3);
         voiceInput.setGravity(Gravity.TOP);
@@ -1866,7 +2851,7 @@ public class MainActivity extends Activity {
             }
         });
         panel.addView(voiceWithMusicCheck);
-        Button listen = actionButton("🔊 اسمع", true);
+        Button listen = actionButton("اسمع", true);
         listen.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { previewVoice(); }
         });
@@ -1880,11 +2865,11 @@ public class MainActivity extends Activity {
         panel.addView(stop);
         voiceStatus = note("جاري تجهيز محرك الصوت في الجهاز... ⏳");
         panel.addView(voiceStatus);
-        panel.addView(note("الصوت بيجي من محرك النطق في تلفونك نفسه، بدون إنترنت وبدون مفاتيح. لو العربي ما مدعوم في جهازك حتظهر رسالة واضحة هنا، وتقدر تثبّت صوت عربي من إعدادات الجهاز أو تستخدم الإنجليزي. لو التعليق أطول من الفيديو، الباقي بيتقص عند نهاية الفيديو."));
+        panel.addView(note("الصوت من تلفونك، بدون إنترنت."));
 
-        panel.addView(note("🎙️ الصوت إلى نص — ترجمة/تعليق تلقائي"));
-        panel.addView(note("أندرويد ما بيسمح بشكل موثوق بتفريغ صوت ملف فيديو مباشرة داخل التطبيق بدون خدمة مدفوعة، فالمتاح هنا إملاء بالميكروفون: اتكلم، وكلامك بيتحول لنص يظهر كتعليق على الفيديو في المعاينة وبيترسم عند التصدير (تقدر تظبط مكانه ولونه من أداة «نص»). شغّل الفيديو وكرر الكلام، أو املِ تعليقك بنفسك."));
-        Button dictate = actionButton("🎙️ ابدأ الإملاء", true);
+        panel.addView(note("الصوت إلى نص — ترجمة/تعليق تلقائي"));
+        panel.addView(note("اتكلم، وكلامك يبقى نص على الفيديو."));
+        Button dictate = actionButton("ابدأ الإملاء", true);
         dictate.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { startDictation(); }
         });
@@ -1963,7 +2948,7 @@ public class MainActivity extends Activity {
         } else if (!ttsReady) {
             voiceStatus.setText("جاري تجهيز محرك الصوت في الجهاز... ⏳");
         } else if (voiceLangSupported()) {
-            voiceStatus.setText("محرك الصوت جاهز ✅ اللغة: "
+            voiceStatus.setText("محرك الصوت جاهز اللغة: "
                     + VOICE_LANG_NAMES[voiceLang]);
         } else if (voiceLang == 0) {
             voiceStatus.setText("⚠️ الصوت العربي ما مدعوم في جهازك حالياً. ثبّت صوت عربي من إعدادات الجهاز (إمكانية الوصول ← إخراج تحويل النص إلى كلام ← تثبيت بيانات الصوت)، أو اختار الإنجليزي فوق.");
@@ -2080,7 +3065,7 @@ public class MainActivity extends Activity {
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
                     if (captionStatus != null) {
-                        captionStatus.setText("🎙️ سامعك... اتكلم هسة");
+                        captionStatus.setText("سامعك... اتكلم هسة");
                     }
                 }
                 @Override public void onBeginningOfSpeech() { }
@@ -2105,7 +3090,7 @@ public class MainActivity extends Activity {
                             && list.get(0).trim().length() > 0) {
                         applyCaption(list.get(0).trim());
                         if (captionStatus != null) {
-                            captionStatus.setText("اتكتب التعليق على الفيديو ✅ تقدر تعدّله من أداة «نص» أو تملي تاني عشان يزيد.");
+                            captionStatus.setText("اتكتب التعليق على الفيديو تقدر تعدّله من أداة «نص» أو تملي تاني عشان يزيد.");
                         }
                     } else if (captionStatus != null) {
                         captionStatus.setText("ما سمعت كلام واضح، جرّب تاني وقرّب من الميكروفون.");
@@ -2116,7 +3101,7 @@ public class MainActivity extends Activity {
                             .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (list != null && !list.isEmpty()
                             && captionStatus != null) {
-                        captionStatus.setText("🎙️ " + list.get(0));
+                        captionStatus.setText("" + list.get(0));
                     }
                 }
                 @Override public void onEvent(int eventType, Bundle params) { }
@@ -2187,15 +3172,15 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildExportPanel() {
-        LinearLayout panel = panelBase("📤 تصدير");
+        LinearLayout panel = panelBase("تصدير");
         exportSummary = note("");
         panel.addView(exportSummary);
-        Button export = actionButton("📤 تصدير وحفظ MP4", true);
+        Button export = actionButton("تصدير وحفظ MP4", true);
         export.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { exportVideo(); }
         });
         panel.addView(export);
-        panel.addView(note("الحفظ في Movies/HSM VIDEO. التصدير بيجمع الدمج والانتقال والقص (لفيديو واحد) والنص والملصق والفلتر والتعديلات والموسيقى والتعليق الصوتي والسرعة في عملية واحدة."));
+        panel.addView(note("بيتحفظ في Movies/HSM VIDEO"));
         return panel;
     }
 
@@ -2205,6 +3190,9 @@ public class MainActivity extends Activity {
         sb.append("المقاطع: ").append(clips.size());
         if (appliedTemplate >= 0) {
             sb.append("\nآخر قالب: ").append(TEMPLATES[appliedTemplate].name);
+        }
+        if (appliedMyTemplate != null) {
+            sb.append("\nقالبك: ").append(appliedMyTemplate);
         }
         if (appliedAyah >= 0) {
             sb.append("\nالآية: [").append(AYAHS[appliedAyah].reference)
@@ -2220,17 +3208,23 @@ public class MainActivity extends Activity {
         sb.append("\nالنص: ").append(text.length() == 0 ? "بدون"
                 : text + " (" + POSITION_NAMES[textPosition] + "، "
                 + TEXT_COLOR_NAMES[textColorIndex] + "، "
-                + TEXT_STYLE_NAMES[textStyle] + ")");
+                + TEXT_STYLE_NAMES[textStyle] + "، خط "
+                + TEXT_FONT_NAMES[textFont] + ")");
         sb.append("\nالملصق: ").append(stickerName == null ? "بدون"
                 : stickerName + " (" + POSITION_NAMES[stickerPosition] + ")");
         sb.append("\nالفلتر: ").append(filterIndex >= 0
                 ? FILTER_NAMES[filterIndex] : "مخصص");
-        sb.append("\nانتقال التلاشي: ").append(
-                fadeTransition && clips.size() > 1 ? "شغال" : "بدون");
+        sb.append("\nالانتقال بين المقاطع: ").append(
+                clips.size() > 1 ? TRANSITION_NAMES[transitionMode]
+                        : TRANSITION_NAMES[transitionMode] + " (يحتاج مقطعين)");
+        sb.append("\nالمؤثر الصوتي: ").append(soundEffect == 0 ? "بدون"
+                : SOUND_EFFECT_NAMES[soundEffect] + "، حجم "
+                + (int) (soundEffectVolume * 100) + "%");
         sb.append("\nالموسيقى: ").append(musicName == null ? "بدون" : musicName);
         sb.append("\nالسرعة: ").append(speed).append("x");
         sb.append("\nالأبعاد: ").append(ASPECT_NAMES[aspectRatio])
-                .append(" — الجودة: ").append(quality).append("p");
+                .append(" — الجودة: ").append(quality).append("p")
+                .append(" — الخلفية: ").append(BACKGROUND_NAMES[backgroundMode]);
         sb.append("\nالتأثير الحركي: ").append(MOTION_NAMES[motionEffect]);
         sb.append("\nالإيموجي: ").append(emoji == null ? "بدون"
                 : emoji + " (" + POSITION_NAMES[emojiPosition] + ")");
@@ -2292,7 +3286,7 @@ public class MainActivity extends Activity {
             }
             if (!picked.isEmpty()) {
                 previewClip(clips.size() - picked.size());
-                setStatus("اتضاف " + picked.size() + " فيديو ✅ المجموع: " + clips.size());
+                setStatus("اتضاف " + picked.size() + " فيديو المجموع: " + clips.size());
             }
             refreshTimeline();
             refreshSummary();
@@ -2305,14 +3299,14 @@ public class MainActivity extends Activity {
             stickerOverlay.setVisibility(View.VISIBLE);
             refreshStickerOverlay();
             refreshSummary();
-            setStatus("اتختار الملصق ✅");
+            setStatus("اتختار الملصق");
         } else if (requestCode == PICK_MUSIC && data.getData() != null) {
             musicUri = data.getData();
             Remux.takePermission(this, musicUri);
             musicName = queryName(musicUri);
             musicLabel.setText("الموسيقى: " + musicName);
             refreshSummary();
-            setStatus("اتختارت الموسيقى ✅");
+            setStatus("اتختارت الموسيقى");
         }
     }
 
@@ -2336,6 +3330,69 @@ public class MainActivity extends Activity {
         currentPreviewUri = clips.get(index);
         applyFilterPreview();
         startPlayer(currentPreviewUri);
+        loadBlurPreview(currentPreviewUri);
+    }
+
+    /** يجهز صورة الخلفية الضبابية للمعاينة من إطار في الفيديو. */
+    private void loadBlurPreview(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                try {
+                    r.setDataSource(MainActivity.this, uri);
+                    Bitmap frame = r.getFrameAtTime(1000000,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (frame == null) return;
+                    // تصغير شديد: لما تتمدد على الإطار بتطلع ضبابية
+                    final Bitmap tiny = Bitmap.createScaledBitmap(
+                            frame, 24, 24, true);
+                    if (tiny != frame) frame.recycle();
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (blurBgView != null) {
+                                blurBgView.setImageBitmap(tiny);
+                                refreshBlurPreview();
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                } finally {
+                    try { r.release(); } catch (Exception ignored) { }
+                }
+            }
+        }).start();
+    }
+
+    /** يحدّث خلفية المعاينة: ضبابية من الفيديو أو تدرج لوني جاهز. */
+    private void refreshBlurPreview() {
+        if (blurBgView != null) {
+            boolean showBlur = backgroundMode == 1 && !clips.isEmpty()
+                    && blurBgView.getDrawable() != null;
+            blurBgView.setVisibility(showBlur ? View.VISIBLE : View.GONE);
+        }
+        if (gradientBgView != null) {
+            if (backgroundMode >= 2) {
+                int[] colors;
+                if (backgroundMode == 2) {
+                    colors = new int[]{0xFF00C853, 0xFF062B1D};
+                } else if (backgroundMode == 3) {
+                    colors = new int[]{0xFF1976D2, 0xFF071A33};
+                } else if (backgroundMode == 4) {
+                    colors = new int[]{0xFFFFB300, 0xFF2B1D05};
+                } else if (backgroundMode == 5) {
+                    colors = new int[]{0xFF8E24AA, 0xFF1A0525};
+                } else if (backgroundMode == 6) {
+                    colors = new int[]{0xFFFF7043, 0xFF4A1042};
+                } else {
+                    colors = new int[]{0xFF00ACC1, 0xFF04222B};
+                }
+                gradientBgView.setBackground(new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM, colors));
+                gradientBgView.setVisibility(View.VISIBLE);
+            } else {
+                gradientBgView.setVisibility(View.GONE);
+            }
+        }
     }
 
     @Override
@@ -2417,7 +3474,7 @@ public class MainActivity extends Activity {
                     Remux.copyRange(MainActivity.this, uri,
                             (long) (start * 1000000), (long) (end * 1000000), out);
                     out.commit();
-                    endWork("تم القص والحفظ ✅\n" + out.displayPath);
+                    endWork("تم القص والحفظ\n" + out.displayPath);
                 } catch (Exception e) {
                     if (out != null) out.cancel();
                     endWork("حصل خطأ: " + e.getMessage());
@@ -2453,7 +3510,7 @@ public class MainActivity extends Activity {
                             "HSM-VIDEO-part2-" + stamp + ".mp4");
                     Remux.copyRange(MainActivity.this, uri, pointUs, durationUs, out2);
                     out2.commit();
-                    endWork("تم التقسيم ✅\n" + out1.displayPath
+                    endWork("تم التقسيم\n" + out1.displayPath
                             + "\n" + out2.displayPath);
                 } catch (Exception e) {
                     if (out1 != null) out1.cancel();
@@ -2507,7 +3564,10 @@ public class MainActivity extends Activity {
         opt.temperature = temperature;
         opt.fadeLift = fadeLift;
         opt.vignette = vignette;
-        opt.fadeTransition = fadeTransition;
+        opt.transitionMode = transitionMode;
+        opt.fadeTransition = transitionMode == 1;
+        opt.soundEffect = soundEffect;
+        opt.soundEffectVolume = soundEffectVolume;
         opt.music = musicUri;
         opt.keepOriginalAudio = keepAudioCheck.isChecked();
         opt.speed = speed;
@@ -2522,6 +3582,17 @@ public class MainActivity extends Activity {
         opt.originalVolume = originalVolume;
         opt.voiceWithMusic = voiceWithMusic;
         opt.voiceVolume = voiceVolume;
+        opt.textX = textFreeX;
+        opt.textY = textFreeY;
+        opt.stickerX = stickerFreeX;
+        opt.stickerY = stickerFreeY;
+        opt.emojiX = emojiFreeX;
+        opt.emojiY = emojiFreeY;
+        opt.textFont = textFont;
+        opt.backgroundMode = backgroundMode;
+        opt.textRotation = textRotation;
+        opt.stickerRotation = stickerRotation;
+        opt.emojiRotation = emojiRotation;
 
         new Thread(new Runnable() {
             @Override public void run() {
@@ -2531,7 +3602,7 @@ public class MainActivity extends Activity {
                     if (voiceText.length() > 0) {
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
-                                setStatus("جاري توليد التعليق الصوتي... 🗣️");
+                                setStatus("جاري توليد التعليق الصوتي...");
                             }
                         });
                         voiceFile = generateVoiceFile(voiceText);
@@ -2552,7 +3623,7 @@ public class MainActivity extends Activity {
                     });
                     transcoder.export(out.fd);
                     out.commit();
-                    String msg = "تم التصدير والحفظ ✅\n" + out.displayPath;
+                    String msg = "تم التصدير والحفظ\n" + out.displayPath;
                     if (transcoder.warning != null) {
                         msg += "\n⚠️ " + transcoder.warning;
                     }
